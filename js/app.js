@@ -20,7 +20,14 @@ const rawGet = Storage.prototype.getItem, rawSet = Storage.prototype.setItem, ra
 function isDemo() { try { return rawGet.call(localStorage, DEMO_FLAG) === '1'; } catch (e) { return false; } }
 const demoKey = (store, k) => (store === localStorage && DEMO_KEYS.includes(k) && isDemo()) ? 'demo:' + k : k;
 Storage.prototype.getItem = function (k) { return rawGet.call(this, demoKey(this, k)); };
-Storage.prototype.setItem = function (k, v) { return rawSet.call(this, demoKey(this, k), v); };
+// 스트레칭·공부 기록이 바뀌면 알림 → 로그인 중이면 계정에도 저장 (9. 계정 부분에서 받음)
+const EXTRA_KEYS = ['poseai_done', 'poseai_plan', 'poseai_focus'];
+let extraQuiet = false;   // 계정에서 받아와서 저장할 때는 다시 올리지 않음
+Storage.prototype.setItem = function (k, v) {
+  const out = rawSet.call(this, demoKey(this, k), v);
+  if (this === localStorage && EXTRA_KEYS.includes(k) && !isDemo() && !extraQuiet) document.dispatchEvent(new CustomEvent('extrasaved'));
+  return out;
+};
 Storage.prototype.removeItem = function (k) { return rawRemove.call(this, demoKey(this, k)); };
 
 // 오늘 기준으로 날짜를 만들어서, 언제 켜도 '최근 4주' 기록처럼 보이게 함
@@ -1500,6 +1507,7 @@ const firebaseConfig = {
 
 const FB_VER = '10.12.2';
 const ID_DOMAIN = '@poseai.app';
+const ADMIN_ID = '12345';   // 전시용 관리자 계정 (설정에서 '전시용 기록 만들기' 버튼이 보임)
 const USER_KEY = 'poseai_user';
 
 function getUser() {
@@ -1545,12 +1553,16 @@ function authMessage(err) {
 
     $('sidebar-avatar').textContent = user ? user.nickname.slice(0, 1) : '?';
     $('sidebar-name').textContent = user ? `${user.nickname}님` : '로그인이 필요해요';
-    $('sidebar-sub').textContent = user ? `아이디 ${user.id} · 기록이 계정에 저장돼요` : '지금은 게스트로 이용 중이에요';
+    const admin = !!user && user.id === ADMIN_ID;
+    $('sidebar-sub').textContent = admin ? '관리자 계정 · 전시용 기록' : user ? `아이디 ${user.id} · 기록이 계정에 저장돼요` : '지금은 게스트로 이용 중이에요';
+    if ($('set-showcase-row')) $('set-showcase-row').hidden = !admin;
     $('sidebar-login').hidden = !!user;
     $('sidebar-logout').hidden = !user;
 
-    $('sync-title').textContent = user ? `${user.nickname}님의 기록은 계정에 저장돼요` : '기록 동기화는 로그인이 필요해요';
-    $('sync-text').textContent = user
+    $('sync-title').textContent = admin ? '전시용 관리자 계정이에요' : user ? `${user.nickname}님의 기록은 계정에 저장돼요` : '기록 동기화는 로그인이 필요해요';
+    $('sync-text').textContent = admin
+      ? '8주 동안 꾸준히 측정·스트레칭·공부 타이머를 쓴 경우를 보여 주는 기록이에요. 같은 아이디로 로그인하면 어디서든 같은 기록이 보여요.'
+      : user
       ? '같은 아이디로 로그인하면 노트북·폰 어디서든 같은 기록을 볼 수 있어요.'
       : '지금 기록은 이 브라우저에만 임시로 저장돼요. 로그인하면 노트북·폰 어디서든 같은 기록을 볼 수 있어요.';
     $('sync-btn').hidden = !!user;
@@ -1591,6 +1603,46 @@ function authMessage(err) {
     }));
   }
 
+  // ----- 스트레칭 달력(done·plan) · 공부 기록(focus)도 계정에 저장 -----
+  // users/{uid} 문서의 stretch, focus 칸에 통째로 저장 (이 브라우저 기록과 합친 뒤 올림)
+  const readJSON = (k, d) => { try { return JSON.parse(localStorage.getItem(k) || JSON.stringify(d)); } catch (e) { return d; } };
+  function writeLocal(k, v) { extraQuiet = true; try { localStorage.setItem(k, JSON.stringify(v)); } finally { extraQuiet = false; } }
+
+  async function pushExtra(uid) {
+    const { db, D } = await loadFirebase();
+    const data = {
+      stretch: { done: readJSON('poseai_done', {}), plan: readJSON('poseai_plan', {}) },
+      focus: readJSON('poseai_focus', []).slice(-60),
+      extraAt: D.serverTimestamp()
+    };
+    const ref = D.doc(db, 'users', uid);
+    try { await D.updateDoc(ref, data); }          // 칸을 통째로 바꿈 (지운 날짜가 남지 않게)
+    catch (e) { await D.setDoc(ref, data, { merge: true }); }
+  }
+
+  async function pullExtra(uid) {
+    const { db, D } = await loadFirebase();
+    const snap = await D.getDoc(D.doc(db, 'users', uid));
+    const remote = snap.exists() ? snap.data() : {};
+    const done = readJSON('poseai_done', {}), plan = readJSON('poseai_plan', {});
+    const rDone = (remote.stretch && remote.stretch.done) || {}, rPlan = (remote.stretch && remote.stretch.plan) || {};
+    Object.keys(rDone).forEach(d => { done[d] = [...new Set([...(done[d] || []), ...(rDone[d] || [])])]; });
+    Object.keys(rPlan).forEach(d => { plan[d] = Math.max(plan[d] || 0, rPlan[d] || 0); });
+    const fMap = new Map();
+    [...(remote.focus || []), ...readJSON('poseai_focus', [])].forEach(f => { if (f && f.date) fMap.set(`${f.date} ${f.at}`, f); });
+    const focus = [...fMap.values()].sort((a, b) => `${a.date} ${a.at}` < `${b.date} ${b.at}` ? -1 : 1).slice(-60);
+    writeLocal('poseai_done', done); writeLocal('poseai_plan', plan); writeLocal('poseai_focus', focus);
+  }
+
+  // 스트레칭 체크·공부 기록이 바뀌면 잠깐 모았다가 계정에 올림
+  let extraTimer = null;
+  document.addEventListener('extrasaved', () => {
+    const user = getUser();
+    if (!user || !firebaseConfig) return;
+    clearTimeout(extraTimer);
+    extraTimer = setTimeout(() => pushExtra(user.uid).catch(err => console.error('계정 저장 실패 (스트레칭·공부 기록)', err)), 1500);
+  });
+
   // 이 브라우저 기록 ↔ 계정 기록 합치기
   async function sync(uid) {
     const { db, D } = await loadFirebase();
@@ -1603,7 +1655,85 @@ function authMessage(err) {
     const merged = [...map.values()].sort((a, b) => String(a.savedAt).localeCompare(String(b.savedAt)));
     localStorage.setItem(RECORD_KEY, JSON.stringify(merged));
     if (!getLatest() && merged.length) saveLatest({ ...merged[merged.length - 1], saved: true });
+    // 스트레칭 달력 · 공부 기록도 합치기 (실패해도 측정 기록 동기화는 그대로)
+    try { await pullExtra(uid); await pushExtra(uid); } catch (e) { console.error('스트레칭·공부 기록 동기화 실패', e); }
   }
+
+  // ----- 전시용 관리자 계정: 8주 동안 꾸준히 쓴 모습으로 계정 기록 채우기 -----
+  // 오늘 기준으로 날짜를 만들어서, 언제 눌러도 '최근 8주' 기록이 됨. 다시 누르면 처음 상태로 되돌아감
+  function makeShowcase() {
+    const day = n => { const t = new Date(); t.setDate(t.getDate() - n); return localDate(t); };
+    const iso = (n, h, m = 20) => { const t = new Date(); t.setDate(t.getDate() - n); t.setHours(h, m, 0, 0); return t.toISOString(); };
+    // 1주마다 측정 (며칠 전 기준), 스트레칭하면서 조금씩 좋아지는 흐름 (가끔 살짝 나빠지기도 함)
+    const M = [
+      [55, 24.6, -4.9, 4.2, 21], [55, 23.8, -4.5, 4.0, 21],
+      [48, 23.1, -4.6, 3.9, 20], [41, 21.4, -4.1, 3.6, 22], [34, 20.3, -3.8, 3.1, 21],
+      [27, 18.1, -3.2, 3.2, 20], [20, 16.4, -2.7, 2.8, 22], [13, 15.2, -2.9, 2.5, 21],
+      [6, 13.1, -2.2, 2.3, 20], [1, 11.6, -1.8, 2.0, 21]
+    ];
+    const records = M.map(([n, neck, shoulder, pelvis, h], i) => ({ date: day(n), neck, shoulder, pelvis, savedAt: iso(n, h, 10 + i) }));
+    const last = records[records.length - 1];
+    const latest = { date: last.date, neck: last.neck, shoulder: last.shoulder, pelvis: last.pelvis, saved: true };
+
+    // 그날 추천 스트레칭: 그때 가장 최근 측정에서 참고 범위를 벗어난 항목의 동작
+    const MOVES = { neck: ['턱 당기기', '가슴 펴기'], shoulder: ['옆목 늘리기', '날개뼈 모으기', '옆구리 늘리기'], pelvis: ['엉덩이 근육 늘리기', '골반 앞쪽 늘리기 (장요근)'] };
+    const LIMIT = { neck: 10, shoulder: 3, pelvis: 3 };
+    let seed = 7; const rand = () => (seed = (seed * 9301 + 49297) % 233280) / 233280;
+    const done = {}, plan = {};
+    for (let n = 55; n >= 1; n--) {
+      const ref = [...M].reverse().find(m => m[0] >= n);
+      const moves = Object.keys(MOVES).filter((k, i) => Math.abs(ref[i + 1]) >= LIMIT[k]).flatMap(k => MOVES[k]);
+      if (!moves.length) continue;
+      const d = day(n); plan[d] = moves.length;
+      const r = rand(), steady = 0.5 + (55 - n) / 55 * 0.45;      // 갈수록 꾸준해짐
+      if (n <= 9 || r < steady) done[d] = moves;                    // 최근 9일은 매일 다 함
+      else if (r < steady + 0.2) done[d] = moves.slice(0, Math.ceil(moves.length / 2));
+    }
+    // 공부 타이머: 주 3번 정도, 바른 자세 비율이 점점 올라감
+    const F = [[54, 25, 56, 12, 290], [52, 50, 52, 15, 260], [50, 25, 60, 10, 340], [47, 25, 58, 11, 310], [45, 50, 63, 13, 420],
+      [43, 25, 61, 9, 380], [40, 25, 66, 8, 470], [38, 50, 64, 10, 520], [36, 25, 70, 7, 560], [33, 25, 68, 8, 540],
+      [31, 50, 72, 9, 690], [29, 25, 74, 6, 640], [26, 25, 76, 5, 720], [24, 50, 75, 7, 860], [22, 25, 79, 5, 780],
+      [19, 25, 81, 4, 830], [17, 50, 80, 6, 1010], [15, 25, 83, 4, 900], [12, 25, 84, 3, 950], [10, 50, 86, 4, 1240],
+      [8, 25, 85, 3, 1020], [6, 25, 88, 2, 1100], [4, 50, 87, 3, 1380], [2, 25, 90, 2, 1150], [1, 25, 91, 1, 1210]];
+    const ats = ['19:40', '20:15', '21:05', '21:50', '22:30', '20:45'];
+    const focus = F.map(([n, min, pct, alerts, best], i) => ({ date: day(n), at: ats[i % ats.length], min, pct, alerts, best }));
+    return { records, latest, done, plan, focus };
+  }
+
+  async function makeShowcaseAccount(uid) {
+    const { db, D } = await loadFirebase();
+    const data = makeShowcase();
+    const old = await D.getDocs(D.collection(db, 'users', uid, 'records'));   // 지금 계정 기록은 지우고
+    await Promise.all(old.docs.map(d => D.deleteDoc(d.ref)));
+    await putRecords(uid, data.records);                                       // 8주 기록으로 다시 채움
+    localStorage.setItem(RECORD_KEY, JSON.stringify(data.records));
+    saveLatest(data.latest);
+    writeLocal('poseai_done', data.done); writeLocal('poseai_plan', data.plan); writeLocal('poseai_focus', data.focus);
+    await pushExtra(uid);
+  }
+
+  let showArmed = null;
+  $('set-showcase')?.addEventListener('click', async e => {
+    const btn = e.currentTarget, user = getUser();
+    if (!user || user.id !== ADMIN_ID) return;
+    if (!showArmed) {   // 실수 방지: 두 번 눌러야 실행
+      btn.textContent = '한 번 더 누르면 만들어요';
+      btn.classList.add('armed');
+      showArmed = setTimeout(() => { showArmed = null; btn.textContent = '기록 만들기'; btn.classList.remove('armed'); }, 4000);
+      return;
+    }
+    clearTimeout(showArmed); showArmed = null;
+    btn.classList.remove('armed'); btn.textContent = '만드는 중이에요...'; btn.disabled = true;
+    try {
+      await makeShowcaseAccount(user.uid);
+      btn.textContent = '다 만들었어요';
+      refreshPage();
+    } catch (err) {
+      console.error(err);
+      btn.textContent = '실패했어요 (인터넷·권한 확인)';
+    }
+    setTimeout(() => { btn.textContent = '기록 만들기'; btn.disabled = false; }, 2500);
+  });
 
   function refreshPage() {
     const page = location.hash.replace('#', '') || 'home';
@@ -1670,6 +1800,7 @@ function authMessage(err) {
     localStorage.removeItem(USER_KEY);
     localStorage.removeItem(RECORD_KEY);
     localStorage.removeItem(LATEST_KEY);
+    EXTRA_KEYS.forEach(k => localStorage.removeItem(k));   // 스트레칭 달력·공부 기록도 (계정에는 그대로)
     location.hash = '#home';
     location.reload();
   });

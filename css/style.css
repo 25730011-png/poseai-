@@ -890,8 +890,6 @@ label.set-row { cursor: pointer; }
 .switch:checked { background: var(--blue); }
 .switch:checked::after { transform: translateX(20px); }
 /* 예시 데이터 보는 중 배너 */
-.demo-banner { position: relative; display: flex; align-items: center; justify-content: center; gap: 10px; padding: 8px 12px; background: #FBE9DF; color: #9A4320; font-size: 12px; font-weight: 700; }
-.demo-banner button { border: 0; border-radius: 10px; padding: 3px 10px; background: var(--accent); color: #fff; font-size: 12px; font-weight: 700; cursor: pointer; }
 .home-panel .tile.wide + .tile.wide { margin-top: 10px; }
 
 /* ===== v96: 기록 - 공부 중 자세 요약 ===== */

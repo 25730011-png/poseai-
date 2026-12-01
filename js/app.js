@@ -1,6 +1,6 @@
 // ===== PoseAi app.js =====
 // 화면 하나(index.html)에서 쓰는 JavaScript를 전부 이 파일에 모음
-// 순서: 0 예시 데이터 → 1 공통(기준표·기록 저장) → 2 측정 → 3 리포트 → 4 기록·그래프 → 5 교정 가이드 → 6 화면 전환
+// 순서: 0 저장 칸 → 1 공통(기준표·기록 저장) → 2 측정 → 3 리포트 → 4 기록·그래프 → 5 교정 가이드 → 6 화면 전환
 // 데이터는 data/ 폴더의 JSON (criteria.json, guide.json, faq.json)
 
 // MediaPipe는 측정 화면에 들어갈 때만 불러옴 (못 불러와도 다른 화면은 정상 작동)
@@ -9,65 +9,25 @@ let PoseLandmarker = null, FilesetResolver = null, DrawingUtils = null;
 
 
 /* =====================================================================
-   0. 예시 데이터 (설정 → 예시 데이터 보기)
-   - 전시·발표 때 기록이 비어 보이지 않게 4주치 예시 기록을 보여 줌
-   - 켜져 있는 동안 기록 관련 저장 칸만 'demo:' 칸으로 바꿔서 읽고 씀
-     → 내 진짜 기록은 그대로 두고, 끄면 예시 기록만 지워짐
+   0. 저장 칸 (LocalStorage)
+   - 기록 관련 저장 칸 목록, 스트레칭·공부 기록이 바뀌면 계정 저장 알림
+   - 예전 '예시 데이터 보기'는 없애고, 전시 때는 관리자 계정(아이디 12345)으로 보여 줌
    ===================================================================== */
-const DEMO_FLAG = 'poseai_demo';
-const DEMO_KEYS = ['poseai_records', 'poseai_latest', 'poseai_done', 'poseai_plan', 'poseai_focus'];
-const rawGet = Storage.prototype.getItem, rawSet = Storage.prototype.setItem, rawRemove = Storage.prototype.removeItem;
-function isDemo() { try { return rawGet.call(localStorage, DEMO_FLAG) === '1'; } catch (e) { return false; } }
-const demoKey = (store, k) => (store === localStorage && DEMO_KEYS.includes(k) && isDemo()) ? 'demo:' + k : k;
-Storage.prototype.getItem = function (k) { return rawGet.call(this, demoKey(this, k)); };
+const DATA_KEYS = ['poseai_records', 'poseai_latest', 'poseai_done', 'poseai_plan', 'poseai_focus'];
+const rawSet = Storage.prototype.setItem, rawRemove = Storage.prototype.removeItem;
+// 예전 버전에서 켜 둔 예시 데이터가 남아 있으면 지움
+try {
+  rawRemove.call(localStorage, 'poseai_demo');
+  DATA_KEYS.forEach(k => rawRemove.call(localStorage, 'demo:' + k));
+} catch (e) {}
 // 스트레칭·공부 기록이 바뀌면 알림 → 로그인 중이면 계정에도 저장 (9. 계정 부분에서 받음)
 const EXTRA_KEYS = ['poseai_done', 'poseai_plan', 'poseai_focus'];
 let extraQuiet = false;   // 계정에서 받아와서 저장할 때는 다시 올리지 않음
 Storage.prototype.setItem = function (k, v) {
-  const out = rawSet.call(this, demoKey(this, k), v);
-  if (this === localStorage && EXTRA_KEYS.includes(k) && !isDemo() && !extraQuiet) document.dispatchEvent(new CustomEvent('extrasaved'));
+  const out = rawSet.call(this, k, v);
+  if (this === localStorage && EXTRA_KEYS.includes(k) && !extraQuiet) document.dispatchEvent(new CustomEvent('extrasaved'));
   return out;
 };
-Storage.prototype.removeItem = function (k) { return rawRemove.call(this, demoKey(this, k)); };
-
-// 오늘 기준으로 날짜를 만들어서, 언제 켜도 '최근 4주' 기록처럼 보이게 함
-function makeDemoData() {
-  const day = n => { const t = new Date(); t.setDate(t.getDate() - n); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; };
-  const iso = (n, h) => { const t = new Date(); t.setDate(t.getDate() - n); t.setHours(h, 20, 0, 0); return t.toISOString(); };
-  // 2주마다 측정, 스트레칭하면서 조금씩 좋아지는 흐름
-  const records = [
-    { date: day(29), neck: 21.6, shoulder: -3.8, pelvis: 2.9, savedAt: iso(29, 21) },
-    { date: day(29), neck: 20.8, shoulder: -3.4, pelvis: 2.7, savedAt: iso(29, 21) },
-    { date: day(15), neck: 17.9, shoulder: -2.8, pelvis: 2.3, savedAt: iso(15, 20) },
-    { date: day(3),  neck: 13.8, shoulder: -1.9, pelvis: 1.6, savedAt: iso(3, 22) },
-  ];
-  const latest = { date: day(3), neck: 13.8, shoulder: -1.9, pelvis: 1.6, saved: true };
-  const moves = ['턱 당기기', '가슴 펴기', '옆목 늘리기', '날개뼈 모으기'];
-  // 날짜별 한 동작 수 (4 = 다 함, 0 = 안 함) - 최근으로 올수록 꾸준해짐
-  const pattern = [4, 2, 0, 4, 4, 1, 0, 4, 3, 4, 0, 4, 4, 2, 4, 4, 4, 0, 4, 3, 4, 4, 4, 2, 4, 4, 4, 4, 4];
-  const done = {}, plan = {};
-  pattern.forEach((n, i) => { const d = day(29 - i); plan[d] = 4; if (n) done[d] = moves.slice(0, n); });
-  const focus = [
-    { n: 12, at: '20:10', min: 25, pct: 58, alerts: 9, best: 420 },
-    { n: 9,  at: '21:30', min: 50, pct: 64, alerts: 11, best: 610 },
-    { n: 6,  at: '19:45', min: 25, pct: 71, alerts: 5, best: 700 },
-    { n: 4,  at: '22:05', min: 25, pct: 76, alerts: 4, best: 820 },
-    { n: 2,  at: '20:40', min: 50, pct: 83, alerts: 4, best: 1260 },
-    { n: 1,  at: '21:15', min: 25, pct: 88, alerts: 2, best: 1080 },
-  ].map(f => ({ date: day(f.n), at: f.at, min: f.min, pct: f.pct, alerts: f.alerts, best: f.best }));
-  return { poseai_records: records, poseai_latest: latest, poseai_done: done, poseai_plan: plan, poseai_focus: focus };
-}
-function setDemo(on) {
-  DEMO_KEYS.forEach(k => rawRemove.call(localStorage, 'demo:' + k));
-  if (on) {
-    const data = makeDemoData();
-    DEMO_KEYS.forEach(k => rawSet.call(localStorage, 'demo:' + k, JSON.stringify(data[k])));
-    rawSet.call(localStorage, DEMO_FLAG, '1');
-  } else {
-    rawRemove.call(localStorage, DEMO_FLAG);
-  }
-  document.dispatchEvent(new CustomEvent('demochange', { detail: on }));
-}
 
 
 /* =====================================================================
@@ -199,7 +159,7 @@ function saveRecord(record) {
   records.push(rec);
   localStorage.setItem(RECORD_KEY, JSON.stringify(records));
   // 로그인 중이면 구글 시트에도 저장 (8. 계정 부분에서 받음)
-  if (!isDemo()) document.dispatchEvent(new CustomEvent('recordsaved', { detail: rec }));   // 예시 데이터 모드에선 계정에 안 올림
+  document.dispatchEvent(new CustomEvent('recordsaved', { detail: rec }));
 }
 
 
@@ -1712,6 +1672,12 @@ function authMessage(err) {
     await pushExtra(uid);
   }
 
+  // 관리자 계정에 기록이 하나도 없으면(처음 가입·로그인) 전시용 기록을 자동으로 채움
+  async function fillAdminIfEmpty(uid, id) {
+    if (id !== ADMIN_ID || getRecords().length) return;
+    try { await makeShowcaseAccount(uid); } catch (e) { console.error('전시용 기록 만들기 실패', e); }
+  }
+
   let showArmed = null;
   $('set-showcase')?.addEventListener('click', async e => {
     const btn = e.currentTarget, user = getUser();
@@ -1760,6 +1726,7 @@ function authMessage(err) {
       await D.setDoc(D.doc(db, 'users', cred.user.uid), { id, nickname, createdAt: D.serverTimestamp() });
       localStorage.setItem(USER_KEY, JSON.stringify({ uid: cred.user.uid, id, nickname }));
       await sync(cred.user.uid).catch(console.error);
+      await fillAdminIfEmpty(cred.user.uid, id);
       signupForm.reset();
       msg.textContent = '';
       updateUI();
@@ -1784,6 +1751,7 @@ function authMessage(err) {
       const cred = await A.signInWithEmailAndPassword(auth, id + ID_DOMAIN, pw);
       localStorage.setItem(USER_KEY, JSON.stringify({ uid: cred.user.uid, id, nickname: cred.user.displayName || id }));
       await sync(cred.user.uid).catch(console.error);
+      await fillAdminIfEmpty(cred.user.uid, id);
       loginForm.reset();
       msg.textContent = '';
       updateUI();
@@ -2314,7 +2282,7 @@ function authMessage(err) {
 
 /* =====================================================================
    16. 설정 (#settings)
-   - 예시 데이터 보기, 다시 측정 주기(1주/2주), 자세 알림 소리 기본값
+   - 다시 측정 주기(1주/2주), 자세 알림 소리 기본값
    - 계정(로그인 상태), 이 브라우저 기록 지우기, 서비스 정보
    ===================================================================== */
 (() => {
@@ -2326,8 +2294,6 @@ function authMessage(err) {
   if ($('focus-sound')) $('focus-sound').checked = soundOn();
 
   function render() {
-    $('set-demo').checked = isDemo();
-    $('demo-banner').hidden = !isDemo();
     document.querySelectorAll('#set-cycle button').forEach(b => {
       const on = +b.dataset.days === REMEASURE_DAYS;
       b.classList.toggle('active', on); b.setAttribute('aria-checked', on);
@@ -2342,8 +2308,6 @@ function authMessage(err) {
   // 화면들 다시 그리기 (각 화면은 pagechange 때 그려지므로 현재 화면을 한 번 더 알림)
   const refresh = () => { render(); document.dispatchEvent(new CustomEvent('pagechange', { detail: document.body.dataset.page || 'home' })); };
 
-  $('set-demo').addEventListener('change', e => { setDemo(e.target.checked); refresh(); });
-  $('demo-off').addEventListener('click', () => { setDemo(false); refresh(); });
 
   $('set-cycle').addEventListener('click', e => {
     const b = e.target.closest('button[data-days]'); if (!b) return;
@@ -2359,7 +2323,7 @@ function authMessage(err) {
 
   $('set-logout').addEventListener('click', () => { $('sidebar-logout').click(); setTimeout(render, 300); });
 
-  // 기록 지우기: 실수 방지로 두 번 눌러야 지워짐 (진짜 기록만, 예시 데이터는 그대로)
+  // 기록 지우기: 실수 방지로 두 번 눌러야 지워짐 (이 브라우저 기록만, 계정 기록은 그대로)
   let armed = null;
   $('set-clear').addEventListener('click', e => {
     const btn = e.currentTarget;
@@ -2370,7 +2334,7 @@ function authMessage(err) {
       return;
     }
     clearTimeout(armed); armed = null;
-    DEMO_KEYS.forEach(k => rawRemove.call(localStorage, k));
+    DATA_KEYS.forEach(k => rawRemove.call(localStorage, k));
     btn.textContent = '지웠어요'; btn.classList.remove('armed');
     setTimeout(() => { btn.textContent = '이 브라우저 기록 지우기'; }, 2000);
     refresh();
